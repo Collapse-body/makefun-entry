@@ -316,7 +316,14 @@ export function breadthMultiplier(chainCount: number, model: ModelConstants): nu
   return 1 + model.breadth_step * extraChains;
 }
 
-/** The implied launch value: TVL times every multiplier, rounded to dollars, at least $1. */
+/**
+ * The implied launch value: TVL times every multiplier, rounded to dollars, at least $1.
+ *
+ * Rounding is to whole dollars because the board ranks protocols by this
+ * figure alone, and a fractional dollar would imply a precision the model
+ * does not have. The $1 floor keeps a tiny protocol on the board instead of
+ * vanishing to zero, so the ranking stays complete even at the bottom.
+ */
 export function impliedValue(
   tvlUsd: number,
   effective: number,
