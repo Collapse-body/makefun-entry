@@ -257,18 +257,74 @@ export function scoreProtocol(
   const peer = p.category === null ? undefined : peers.byCategory.get(p.category);
   const peerMultiple = peer === undefined ? null : peer.median;
   const peerCount = peer === undefined ? 0 : peer.count;
-  const clampedPeer = peerMultiple === null ? peers.global : clamp(peerMultiple, model.peer_clamp_low, model.peer_clamp_high);
-  const effective = clamp(
-    (peerCount * clampedPeer + model.shrink_prior * peers.global) / (peerCount + model.shrink_prior),
-    model.effective_low,
-    model.effective_high,
-  );
+  const effective = effectiveMultiple(peerMultiple, peerCount, peers.global, model);
   const growthPct = clamp(finite(p.change_7d, 0), model.growth_floor, model.growth_cap);
-  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
-  const maturityMult = age === null ? model.unknown_age_multiplier : model.maturity_floor + (Math.min(age, model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const breadthMult = 1 + model.breadth_step * Math.min(Math.max(p.chains.length - 1, 0), model.breadth_max_chains);
-  const implied = Math.max(1, Math.round(p.tvl_usd * effective * growthMult * maturityMult * breadthMult));
+  const growthMult = growthMultiplier(growthPct, model);
+  const maturityMult = maturityMultiplier(age, model);
+  const breadthMult = breadthMultiplier(p.chains.length, model);
+  const implied = impliedValue(p.tvl_usd, effective, growthMult, maturityMult, breadthMult);
   return { implied, peerMultiple, peerCount, globalMultiple: peers.global, effective, growthPct, growthMult, maturityMult, breadthMult, age };
+}
+
+/**
+ * How much of a category's own peer multiple to trust. A lone peer is
+ * mostly the global median; a category with many peers mostly speaks for
+ * itself. The result is clamped so no category can price itself above
+ * 0.70x TVL or below 0.03x, whatever its peers say.
+ */
+export function effectiveMultiple(
+  peerMultiple: number | null,
+  peerCount: number,
+  globalMultiple: number,
+  model: ModelConstants,
+): number {
+  const trustedPeer = peerMultiple === null
+    ? globalMultiple
+    : clamp(peerMultiple, model.peer_clamp_low, model.peer_clamp_high);
+  const blended = (peerCount * trustedPeer + model.shrink_prior * globalMultiple) /
+    (peerCount + model.shrink_prior);
+  return clamp(blended, model.effective_low, model.effective_high);
+}
+
+/**
+ * Seven-day TVL momentum, turned into a multiplier. A protocol that grew
+ * 60% in a week scores 1.30x; one that shrank 30% scores 0.85x. The growth
+ * percentage itself is clamped first, so a single wild week cannot dominate
+ * the implied value.
+ */
+export function growthMultiplier(growthPct: number, model: ModelConstants): number {
+  return 1 + (growthPct / 100) * model.growth_weight;
+}
+
+/**
+ * How long the protocol has run with no token on record. Three years of
+ * waiting earns the full 1.00x; a protocol listed yesterday earns 0.85x.
+ * When DefiLlama records no listing date, the middle value 0.925x is used.
+ */
+export function maturityMultiplier(age: number | null, model: ModelConstants): number {
+  if (age === null) return model.unknown_age_multiplier;
+  const cappedAge = Math.min(age, model.maturity_days);
+  return model.maturity_floor + (cappedAge / model.maturity_days) * model.maturity_range;
+}
+
+/**
+ * A protocol live on several chains is worth more than a single-chain one:
+ * each extra chain adds 2%, up to five extra chains for a 1.10x cap.
+ */
+export function breadthMultiplier(chainCount: number, model: ModelConstants): number {
+  const extraChains = Math.min(Math.max(chainCount - 1, 0), model.breadth_max_chains);
+  return 1 + model.breadth_step * extraChains;
+}
+
+/** The implied launch value: TVL times every multiplier, rounded to dollars, at least $1. */
+export function impliedValue(
+  tvlUsd: number,
+  effective: number,
+  growthMult: number,
+  maturityMult: number,
+  breadthMult: number,
+): number {
+  return Math.max(1, Math.round(tvlUsd * effective * growthMult * maturityMult * breadthMult));
 }
 
 function chainOf(p: SnapshotProtocol): string {
